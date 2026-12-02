@@ -22,8 +22,8 @@ sgl-project/sglang, next to those of the other SGLang-built wheels.
   Calls that need a compiled-out variant raise instead of running something else.
 - `sm_90a`, plus `sm_80`/`sm_86` (A100, A10, L40, 4090). No SM100+ targets.
 - BF16, FP16 and FP8 (E4M3).
-- x86_64 Linux, CUDA 13.0 (`+cu130`), one abi3 wheel for CPython 3.10+.
-- Pinned to `torch==2.14.1`: the extension uses the regular torch C++ ABI, so
+- x86_64 Linux, CUDA 13.4 (`+cu134`), one abi3 wheel for CPython 3.10+.
+- Pinned to `torch==2.15.0`: the extension uses the regular torch C++ ABI, so
   a release only loads against the torch it was built with.
 
 ## Usage
@@ -38,13 +38,13 @@ The ops are registered as `torch.ops.sgl_fa3.fwd` and
 ## Building
 
 ```bash
-sgl_fa3/scripts/build.sh 3.10 13.0 /path/to/sglang
+sgl_fa3/scripts/build.sh 3.10 13.4 /path/to/sglang
 ```
 
-builds in a `pytorch/manylinux2_28-builder:cuda13.0` container (image from
+builds in a `pytorch/manylinux2_28-builder:cuda13.4` container (image from
 sglang's `docker/sgl-fa3.Dockerfile`, retagged with sglang's
 `scripts/rename_sgl_fa3_whl.sh`) and writes
-`sgl_fa3/dist/` (`+cu130` wheel for the sgl-whl index) and
+`sgl_fa3/dist/` (`+cu134` wheel for the sgl-whl index) and
 `sgl_fa3/dist-pypi/` (same wheel without the local version, for PyPI). The
 build reads `../hopper`, so it needs a full checkout; an sdist is not supported.
 

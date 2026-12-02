@@ -4,7 +4,7 @@
 # Usage: sgl_fa3/scripts/build.sh <PYTHON_VERSION> <CUDA_VERSION> <SGLANG_SRC>
 #   PYTHON_VERSION: e.g. 3.10 -- only picks the interpreter that drives the build.
 #                   The wheel is abi3 (cp310-abi3) and serves CPython 3.10+.
-#   CUDA_VERSION:   13.0
+#   CUDA_VERSION:   13.4
 #   SGLANG_SRC:     a checkout of sgl-project/sglang, which owns the build image
 #                   (docker/sgl-fa3.Dockerfile) and the wheel retag script
 #                   (scripts/rename_sgl_fa3_whl.sh).
@@ -13,8 +13,8 @@
 # SGLang serves on (GH200/GB200/GB300) needs it.
 #
 # Writes:
-#   sgl_fa3/dist/      -- wheel tagged +cu130 and manylinux2014_x86_64
-#   sgl_fa3/dist-pypi/ -- the same wheel with +cu130 stripped
+#   sgl_fa3/dist/      -- wheel tagged +cu134 and manylinux2014_x86_64
+#   sgl_fa3/dist-pypi/ -- the same wheel with +cu134 stripped
 #                         (PyPI rejects local-version segments)
 #
 # Env knobs: BUILD_JOBS (parallel compile units, default min(2/3 * nproc, 64)),
@@ -32,9 +32,9 @@ SGLANG_SRC="$(cd "$3" && pwd)"
 ARCH="x86_64"
 
 case "${CUDA_VERSION}" in
-  13.0) CU_TAG=cu130 ;;
+  13.4) CU_TAG=cu134 ;;
   *)
-    echo "Unsupported CUDA_VERSION: ${CUDA_VERSION} (only 13.0 is published)" >&2
+    echo "Unsupported CUDA_VERSION: ${CUDA_VERSION} (only 13.4 is published)" >&2
     exit 1
     ;;
 esac
