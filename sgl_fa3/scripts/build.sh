@@ -4,8 +4,9 @@
 # Usage: sgl_fa3/scripts/build.sh <PYTHON_VERSION> <CUDA_VERSION> <SGLANG_SRC>
 #   PYTHON_VERSION: e.g. 3.10 -- only picks the interpreter that drives the build.
 #                   The wheel is abi3 (cp310-abi3) and serves CPython 3.10+.
-#   CUDA_VERSION:   13.4
+#   CUDA_VERSION:   a CUDA 13.x toolkit, e.g. 13.4 (wheel tagged +cu134)
 #   SGLANG_SRC:     a checkout of sgl-project/sglang, which owns the build image
+#                   (and so the torch the wheel is built against and pinned to)
 #                   (docker/sgl-fa3.Dockerfile) and the wheel retag script
 #                   (scripts/rename_sgl_fa3_whl.sh).
 #
@@ -13,8 +14,8 @@
 # SGLang serves on (GH200/GB200/GB300) needs it.
 #
 # Writes:
-#   sgl_fa3/dist/      -- wheel tagged +cu134 and manylinux2014_x86_64
-#   sgl_fa3/dist-pypi/ -- the same wheel with +cu134 stripped
+#   sgl_fa3/dist/      -- wheel tagged +cu<ver> and manylinux2014_x86_64
+#   sgl_fa3/dist-pypi/ -- the same wheel with +cu<ver> stripped
 #                         (PyPI rejects local-version segments)
 #
 # Env knobs: BUILD_JOBS (parallel compile units, default min(2/3 * nproc, 64)),
@@ -32,9 +33,9 @@ SGLANG_SRC="$(cd "$3" && pwd)"
 ARCH="x86_64"
 
 case "${CUDA_VERSION}" in
-  13.4) CU_TAG=cu134 ;;
+  13.[0-9]) CU_TAG="cu${CUDA_VERSION//./}" ;;
   *)
-    echo "Unsupported CUDA_VERSION: ${CUDA_VERSION} (only 13.4 is published)" >&2
+    echo "Unsupported CUDA_VERSION: ${CUDA_VERSION} (expected 13.x)" >&2
     exit 1
     ;;
 esac
@@ -103,6 +104,22 @@ echo "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL}"
 
 # Cleared in here, not on the host: earlier runs left them root-owned.
 rm -rf dist dist-pypi
+
+# Pin the wheel to the torch it is built against (the regular torch C++ ABI only
+# loads against that torch). pyproject.toml keeps torch unpinned, so the pin is
+# written for the build only and restored afterwards.
+torch_ver=$(python3 -c "import torch; print(torch.__version__.split(\"+\")[0])")
+cp pyproject.toml /tmp/pyproject.toml.orig
+trap "cat /tmp/pyproject.toml.orig > pyproject.toml" EXIT
+python3 - "${torch_ver}" <<PY
+import pathlib, sys
+path = pathlib.Path("pyproject.toml")
+text = path.read_text()
+unpinned = "dependencies = [\"torch\"]"
+assert text.count(unpinned) == 1, "expected one unpinned torch dependency"
+path.write_text(text.replace(unpinned, "dependencies = [\"torch==%s\"]" % sys.argv[1]))
+PY
+
 python3 -m pip wheel . --no-build-isolation --no-deps -w dist -Cbuild-dir=build -v
 bash /rename_whl.sh dist '"${CU_TAG}"' '"${ARCH}"'
 
