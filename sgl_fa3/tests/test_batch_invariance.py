@@ -21,26 +21,20 @@ pytestmark = pytest.mark.skipif(
 DEVICE = "cuda"
 
 
-def _run(q, k_cache, v_cache, page_table, seqlens_k, seqlens_q, sinks):
+def _run(q, k_cache, v_cache, page_table, seqlens_k, seqlens_q, sinks, window):
     cu_seqlens_q = torch.tensor([0, *itertools.accumulate(seqlens_q)], device=DEVICE, dtype=torch.int32)
     return flash_attn_with_kvcache(
         q, k_cache, v_cache,
         cache_seqlens=torch.tensor(seqlens_k, device=DEVICE, dtype=torch.int32),
         page_table=page_table, cu_seqlens_q=cu_seqlens_q, max_seqlen_q=max(seqlens_q),
-        causal=True, num_splits=1, sinks=sinks,
+        causal=True, window_size=window, num_splits=1, sinks=sinks,
     )
 
 
-@pytest.mark.parametrize("seqlen_q", [1, 4])
-@pytest.mark.parametrize("page_size", [1, 16])
-@pytest.mark.parametrize(
-    "d,dtype",
-    [(64, torch.bfloat16), (64, torch.float8_e4m3fn), (128, torch.bfloat16)],
-    ids=["d64-bf16", "d64-e4m3", "d128-bf16"],
-)
-def test_output_independent_of_batch(d, dtype, page_size, seqlen_q):
-    # 64 query heads over 8 KV heads with head dim 64 is gpt-oss.
-    h, h_k, seqlen_k, other_q, other_k = 64, 8, 1000, 100, 3000
+def _check(d, dtype, page_size, seqlen_q, window, seqlen_k=1000):
+    # 64 query heads over 8 KV heads with head dim 64 is gpt-oss, so up to 8 query tokens
+    # take the one-MMA-WG kernel.
+    h, h_k, other_q, other_k = 64, 8, 100, 3000
     torch.manual_seed(0)
     pages = [(seqlen_k + page_size - 1) // page_size, (other_k + page_size - 1) // page_size]
     num_pages = sum(pages)
@@ -56,14 +50,38 @@ def test_output_independent_of_batch(d, dtype, page_size, seqlen_q):
     q = q_all[seqlen_k - seqlen_q:]
 
     # Alone, the request takes the one-MMA-WG kernel.
-    alone = _run(q, k_cache, v_cache, page_table[:1], [seqlen_k], [seqlen_q], sinks)
+    alone = _run(q, k_cache, v_cache, page_table[:1], [seqlen_k], [seqlen_q], sinks, window)
     # Next to a 100-token extend, it takes the regular kernel.
     batched = _run(
         torch.cat([q, q_other]), k_cache, v_cache, page_table,
-        [seqlen_k, other_k], [seqlen_q, other_q], sinks,
+        [seqlen_k, other_k], [seqlen_q, other_q], sinks, window,
     )[:seqlen_q]
     # Without a cached prefix, its rows come out of a full prefill.
-    prefill = _run(q_all, k_cache, v_cache, page_table[:1], [seqlen_k], [seqlen_k], sinks)[-seqlen_q:]
+    prefill = _run(q_all, k_cache, v_cache, page_table[:1], [seqlen_k], [seqlen_k], sinks, window)[-seqlen_q:]
 
+    return alone, batched, prefill
+
+
+@pytest.mark.parametrize("seqlen_q", [1, 4, 8])
+@pytest.mark.parametrize("page_size", [1, 16])
+@pytest.mark.parametrize(
+    "d,dtype",
+    [(64, torch.bfloat16), (64, torch.float8_e4m3fn), (128, torch.bfloat16)],
+    ids=["d64-bf16", "d64-e4m3", "d128-bf16"],
+)
+def test_output_independent_of_batch(d, dtype, page_size, seqlen_q):
+    alone, batched, prefill = _check(d, dtype, page_size, seqlen_q, window=(-1, -1))
     assert torch.equal(alone, batched)
     assert torch.equal(alone, prefill)
+
+
+@pytest.mark.parametrize("seqlen_q", [1, 4, 8])
+@pytest.mark.parametrize("page_size", [1, 16])
+def test_sliding_window_output_independent_of_batch(page_size, seqlen_q):
+    # gpt-oss's sliding-window layers: 128-token window, bf16, sinks.
+    alone, batched, prefill = _check(64, torch.bfloat16, page_size, seqlen_q, window=(127, 0), seqlen_k=4097)
+    assert torch.equal(alone, batched)
+    if not torch.equal(alone, prefill):
+        # With a window, block.h derives n_offset from m_block * kBlockM, so the key tiles follow
+        # the query tile grid, which starts at the first new token and not where a prefill's does.
+        pytest.xfail("sliding-window key tiles depend on where the extend starts")
