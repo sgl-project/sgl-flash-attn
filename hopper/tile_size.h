@@ -20,11 +20,13 @@ constexpr std::tuple<int, int, bool, bool> tile_size_fwd_sm90(
             } else if (headdim_v == 256) {
                 return {128, 96, true, false};
             } else {
+                // Switch to tile size 192 x 192 for now
+                bool const use_blockN_128 = is_causal || (!is_local && paged_kv_non_TMA);
+                // kBlockN sets the order of the softmax reduction over K, so the one-MMA-WG kernel keeps the
+                // kBlockN of the kernel it replaces. Otherwise a request's output depends on max_seqlen_q of its batch.
                 if (use_one_mma_wg) {
-                    return {64, 192, true, true};
+                    return {64, use_blockN_128 ? 128 : 192, true, true};
                 } else {
-                    // Switch to tile size 192 x 192 for now
-                    bool const use_blockN_128 = is_causal || (!is_local && paged_kv_non_TMA);
                     return {192, use_blockN_128 ? 128 : 192, use_blockN_128, true};
                 }
             }
@@ -49,7 +51,7 @@ constexpr std::tuple<int, int, bool, bool> tile_size_fwd_sm90(
     } else {
         if (headdim <= 64) {
             if (use_one_mma_wg) {
-                return {64, 128, true, true};
+                return {64, 160, true, true};  // Same kBlockN as below, see the 16-bit case
             } else {
                 return {192, 160, true, true};
             }
