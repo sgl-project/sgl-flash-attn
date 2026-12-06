@@ -714,6 +714,8 @@ struct CollectiveMainloopFwdSm90 {
             seqlen_info, m_block, bidb, split_idx, params.num_splits,
             params.window_size_left, params.window_size_right, params.attention_chunk_divmod,
             params.qhead_per_khead_divmod);
+        // Rows of the last K/V tile at or past this are not keys (n_block counts from n_offset)
+        int const seqlen_k_tail = seqlen_info.seqlen_k - n_offset;
         // It's possible to have n_block_max <= n_block_min. Loading K can cause illegal memory access.
         if constexpr (Is_causal || Is_local || Varlen || Split) {
             if (n_block_max <= n_block_min) {
@@ -959,7 +961,7 @@ struct CollectiveMainloopFwdSm90 {
             PipelineState smem_pipe_read{smem_pipe_write.index(), smem_pipe_write.phase() ^ 1, smem_pipe_write.count()};
             pipeline_vt.consumer_wait(smem_pipe_read);
             if constexpr (Varlen && Use_TMA_KV) {  // Same as clear_V_tail
-                int const row_limit = seqlen_info.seqlen_k - n_block * kBlockN;
+                int const row_limit = seqlen_k_tail - n_block * kBlockN;
                 if (row_limit < kBlockN) {
                     flash::clear_rows_from<NumProducerThreads>(sVcpasync(_, _, smem_pipe_read.index()), row_limit, thread_idx);
                     cutlass::arch::NamedBarrier::sync(cutlass::NumThreadsPerWarpGroup, cutlass::arch::ReservedNamedBarriers::TransposeBarrier /*id*/);
@@ -1161,9 +1163,9 @@ struct CollectiveMainloopFwdSm90 {
     template <typename SharedStorage>
     CUTLASS_DEVICE void
     clear_V_tail(MainloopPipelineV& pipeline_v, PipelineState const& smem_pipe_read, int const n_block,
-                 SeqlenInfo_t const& seqlen_info, int const thread_idx, SharedStorage& shared_storage) {
+                 int const seqlen_k, int const thread_idx, SharedStorage& shared_storage) {
         if constexpr (Varlen && Use_TMA_KV && !Is_FP8 && !V_colmajor) {
-            int const row_limit = seqlen_info.seqlen_k - n_block * kBlockN;
+            int const row_limit = seqlen_k - n_block * kBlockN;
             if (row_limit < kBlockN) {
                 Tensor sV = make_tensor(make_smem_ptr(shared_storage.tensors.mainloop.smem_v.data()), SmemLayoutVCpAsync{});
                 pipeline_v.consumer_wait(smem_pipe_read);
@@ -1431,7 +1433,7 @@ struct CollectiveMainloopFwdSm90 {
             pipeline_k.consumer_release(smem_pipe_read);
             if constexpr (HasQv) {
                 shared_storage.pipelines.barrier_Qv.wait(work_idx % 2);
-                clear_V_tail(pipeline_v, smem_pipe_read, n_block, seqlen_info, thread_idx, shared_storage);
+                clear_V_tail(pipeline_v, smem_pipe_read, n_block, seqlen_k, thread_idx, shared_storage);
                 consumer_wait(pipeline_v, smem_pipe_read);
                 flash::gemm</*zero_init=*/OnlyQv, /*wg_wait=*/0>(tiled_mma_qv, tSrQv, tSrV(_, _, _, smem_pipe_read.index()), tSrS);
             }
@@ -1460,7 +1462,7 @@ struct CollectiveMainloopFwdSm90 {
             if constexpr (Is_FP8 && V_colmajor) { flash::permute_Aregs_fp8(tOrP); }
             if constexpr (!MmaPV_is_RS) { write_P_to_smem(tOrP); }
             if constexpr (!MmaPV_is_RS) { arrive_on_P_write_barrier(); }
-            if constexpr (!HasQv) { clear_V_tail(pipeline_v, smem_pipe_read, n_block, seqlen_info, thread_idx, shared_storage); }
+            if constexpr (!HasQv) { clear_V_tail(pipeline_v, smem_pipe_read, n_block, seqlen_k, thread_idx, shared_storage); }
             --n_block;
 
             // Need to initialize tOrO in the case of RescaleOBeforeGemm where we will scale tOrO even in the 1st iter
@@ -1587,7 +1589,7 @@ struct CollectiveMainloopFwdSm90 {
         } else {  // No intra-WG overlap
 
             // The Qv GEMM reads V before this warp group's warp_scheduler_barrier_arrive
-            if constexpr (HasQv) { clear_V_tail(pipeline_v, smem_pipe_read, n_block, seqlen_info, thread_idx, shared_storage); }
+            if constexpr (HasQv) { clear_V_tail(pipeline_v, smem_pipe_read, n_block, seqlen_k, thread_idx, shared_storage); }
             warp_scheduler_barrier_sync();
 
             auto fwd_step = [&](int const n_block, auto mask_fn, auto is_first_iter_type, auto check_inf_type) {
@@ -1635,7 +1637,7 @@ struct CollectiveMainloopFwdSm90 {
                 // With PvChunkedTwoLevel, the rescale is fused into the PV merge below
                 if constexpr (!Is_first_iter && !PvChunkedTwoLevel) { softmax.rescale_o(tOrO, scores_scale); }
                 if constexpr (!MmaPV_is_RS && !MmaPV_use_RS_WG1) { arrive_on_P_write_barrier(); }
-                if constexpr (Is_first_iter && !HasQv) { clear_V_tail(pipeline_v, smem_pipe_read, n_block, seqlen_info, thread_idx, shared_storage); }
+                if constexpr (Is_first_iter && !HasQv) { clear_V_tail(pipeline_v, smem_pipe_read, n_block, seqlen_k, thread_idx, shared_storage); }
                 if constexpr (!HasQv) { consumer_wait(pipeline_v, smem_pipe_read); }
                 warp_scheduler_barrier_sync();
                 if constexpr (PvChunkedTwoLevel && !Is_first_iter) {
@@ -1787,7 +1789,7 @@ struct CollectiveMainloopFwdSm90 {
         typename Softmax::TensorT scores_scale;
 
         int n_block = n_block_max - 1;
-        clear_V_tail(pipeline_v, smem_pipe_read, n_block, seqlen_info, thread_idx, shared_storage);
+        clear_V_tail(pipeline_v, smem_pipe_read, n_block, seqlen_info.seqlen_k - n_offset_pv, thread_idx, shared_storage);
         // If HasQv, then by the time P is ready, V must have been ready as well
         if constexpr (!HasQv) { pipeline_v.consumer_wait(smem_pipe_read); }
         cutlass::arch::NamedBarrier::sync(NumMmaThreads, static_cast<uint32_t>(FwdNamedBarriers::PFull) /*id*/);
