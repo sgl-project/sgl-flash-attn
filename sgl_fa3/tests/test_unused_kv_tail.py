@@ -1,4 +1,6 @@
 # Adapted from test_flash_attn_unused_kv_tail in Dao-AILab/flash-attention hopper/test_flash_attn.py (#3174)
+import os
+
 import pytest
 import torch
 from einops import rearrange
@@ -95,15 +97,17 @@ def test_unused_kv_tail_matches_reference(varlen, page_size, seqlen_q, causal, w
         window_size = (-1, -1)
     else:
         window_size = window if isinstance(window, tuple) else (window, 0)
-    out = _attention(q, k, v, seqlens_k, unused, float("nan"), varlen, page_size, causal, window_size, num_splits)
+    fill = float(os.environ.get("SGL_FA3_TEST_TAIL_FILL", "nan"))  # 0 runs the same check on an unfixed build
+    out = _attention(q, k, v, seqlens_k, unused, fill, varlen, page_size, causal, window_size, num_splits)
     key_padding_mask = ~unused
     out_ref, _ = attention_ref(
         q.float(), k.float(), v.float(), None, key_padding_mask, causal=causal, window_size=window_size
     )
-    # Pytorch in bf16, for the error budget, as test_flash_attn_kvcache does
+    # Pytorch in bf16 for the error budget, as test_flash_attn_kvcache does, with P rounded to FP8 for FP8
     out_pt, _ = attention_ref(
         q.to(torch.bfloat16), k.to(torch.bfloat16), v.to(torch.bfloat16), None, key_padding_mask,
         causal=causal, window_size=window_size, upcast=False, reorder_ops=True,
+        intermediate_dtype=dtype if dtype == torch.float8_e4m3fn else None,
     )
     out, out_ref, out_pt = out.float(), out_ref.float(), out_pt.float()
     assert out.isfinite().all()
