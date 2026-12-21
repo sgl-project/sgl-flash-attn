@@ -149,6 +149,7 @@ struct Flash_fwd_params : public Qkv_params {
     bool is_rotary_interleaved;
 
     int num_splits;  // For split-KV version
+    bool single_split_requested;  // The caller passed 1, not auto (0) resolved to 1.
     bool pack_gqa;
 
     int * __restrict__ tile_count_semaphore;
