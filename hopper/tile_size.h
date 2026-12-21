@@ -9,7 +9,8 @@
 // Return {kBlockM, kBlockN, MmaPV_is_RS, IntraWGOverlap}
 constexpr std::tuple<int, int, bool, bool> tile_size_fwd_sm90(
         int headdim, int headdim_v, bool is_causal, bool is_local, int element_size=2,
-        bool v_colmajor=false, bool paged_kv_non_TMA=false, bool softcap=false, bool use_one_mma_wg=false) {
+        bool v_colmajor=false, bool paged_kv_non_TMA=false, bool softcap=false, bool use_one_mma_wg=false,
+        bool single_split_requested=false) {
     if (element_size == 2) {
         if (headdim <= 64) {
             // return {same_hdim ? 192 : 64, same_hdim ? 128 : 64, same_hdim, same_hdim};
@@ -21,7 +22,10 @@ constexpr std::tuple<int, int, bool, bool> tile_size_fwd_sm90(
                 return {128, 96, true, false};
             } else {
                 if (use_one_mma_wg) {
-                    return {64, 192, true, true};
+                    // For an explicit single split, keep the long-query KV reduction
+                    // width across prefix hits. Auto-split decode keeps its 192 columns.
+                    bool const stable_kv = single_split_requested && paged_kv_non_TMA && !is_local;
+                    return {64, stable_kv ? 128 : 192, true, true};
                 } else {
                     // Switch to tile size 192 x 192 for now
                     bool const use_blockN_128 = is_causal || (!is_local && paged_kv_non_TMA);
